@@ -50,3 +50,17 @@ Open items found while building and validating; pick these up in follow-up PRs.
   ROW/COLUMN, SEQUENCE and array IF; past it the formula is #NUM!. The cap on a single
   reference was 10,000,000 cells before, so references of 5-10M used cells now give #NUM!.
   New array-building code must call `e.spend(rows, cols)` before it allocates.
+- Nightly FuzzParse failed again on 28 Nov. Reproduced locally: `YEARFRAC(5E17,,1)` ran 56 s, because a
+  serial past year 9999 overflowed the date conversion and basis 1 walked the years one by one. Fixes:
+  - `timeArg` and `datePart` return #NUM! for serials outside 0..`maxSerial` (all date functions).
+  - `format.ToSerial` used `t.Sub(epoch)`; a `time.Duration` holds 292 years, so every date after
+    April 2192 got the same serial. It now works from Unix seconds. YEARFRAC takes its span from serials.
+  - Text: `formula.MaxTextLength` = 32767 characters (Excel's cell limit); `&`, CONCAT, TEXTJOIN,
+    SUBSTITUTE and REPLACE return #VALUE! past it (`textOf`, `fitsText`). Text held in arrays has a
+    budget of `maxTextBytes` = 64 MiB per formula (`Evaluator.keep`, called by `zip` and `mapScalar`,
+    #NUM! past it; a refused text is charged the length of its inputs). Before, `ROW(A:A)&REPT("a",32767)`
+    asked for 32 GB. New text-building functions must return through `textOf`.
+  - SEARCH with wildcards was cubic in the text length; `searchWild` is a single left-to-right scan and is
+    tested against the brute-force definition.
+  A sweep calling every builtin with extreme arguments (5E17, 1E300, 32767-char text, A:A, ROW(A:A)) found
+  nothing else over 2 s.

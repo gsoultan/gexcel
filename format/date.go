@@ -26,7 +26,9 @@ func ToSerial(t time.Time, date1904 bool) float64 {
 	if date1904 {
 		epoch = epoch1904
 	}
-	days := t.Sub(epoch).Hours() / 24
+	// Not t.Sub(epoch): a time.Duration holds 292 years, so every date
+	// after April 2192 came out as the same serial.
+	days := (float64(t.Unix()-epoch.Unix()) + float64(t.Nanosecond())/1e9) / 86400
 	if !date1904 && t.Before(time.Date(1900, time.March, 1, 0, 0, 0, 0, time.UTC)) {
 		days-- // skip the phantom 29 Feb 1900
 	}

@@ -100,13 +100,17 @@ func fnConcat(e *Evaluator, args []Node) Value {
 				return false
 			}
 			b.WriteString(toText(x))
+			if b.Len() > utf8.UTFMax*MaxTextLength {
+				err = errValue
+				return false
+			}
 			return true
 		})
 		if err.Kind == Error {
 			return err
 		}
 	}
-	return Str(b.String())
+	return textOf(b.String())
 }
 
 func fnTextJoin(e *Evaluator, args []Node) Value {
@@ -119,6 +123,7 @@ func fnTextJoin(e *Evaluator, args []Node) Value {
 		return err
 	}
 	var parts []string
+	size := 0
 	for i := 2; i < len(args); i++ {
 		var e2 Value
 		each(e.Arg(args, i), func(x Value) bool {
@@ -130,6 +135,11 @@ func fnTextJoin(e *Evaluator, args []Node) Value {
 			if skipEmpty && s == "" {
 				return true
 			}
+			// A text over the limit is refused before it is joined.
+			if size += len(s) + len(sep); size-len(sep) > utf8.UTFMax*MaxTextLength {
+				e2 = errValue
+				return false
+			}
 			parts = append(parts, s)
 			return true
 		})
@@ -137,7 +147,7 @@ func fnTextJoin(e *Evaluator, args []Node) Value {
 			return e2
 		}
 	}
-	return Str(strings.Join(parts, sep))
+	return textOf(strings.Join(parts, sep))
 }
 
 func fnLeftRight(left bool) Func {
@@ -242,12 +252,15 @@ func fnSubstitute(e *Evaluator, args []Node) Value {
 				return Str(s)
 			}
 			if k == int(inst) {
-				return Str(s[:idx+p] + nw + s[idx+p+len(old):])
+				return textOf(s[:idx+p] + nw + s[idx+p+len(old):])
 			}
 			idx += p + len(old)
 		}
 	}
-	return Str(strings.ReplaceAll(s, old, nw))
+	if n := strings.Count(s, old); len(s)+n*(len(nw)-len(old)) > utf8.UTFMax*MaxTextLength {
+		return errValue
+	}
+	return textOf(strings.ReplaceAll(s, old, nw))
 }
 
 func fnReplace(e *Evaluator, args []Node) Value {
@@ -279,7 +292,7 @@ func fnReplace(e *Evaluator, args []Node) Value {
 	if j > len(r) {
 		j = len(r)
 	}
-	return Str(string(r[:i]) + nw + string(r[j:]))
+	return textOf(string(r[:i]) + nw + string(r[j:]))
 }
 
 func fnFindSearch(caseSensitive bool) Func {
@@ -306,15 +319,12 @@ func fnFindSearch(caseSensitive bool) Func {
 		if caseSensitive {
 			idx = strings.Index(sub, needle)
 		} else {
-			// wildcard search
-			nl, sl := []rune(strings.ToLower(needle)), []rune(strings.ToLower(sub))
-			idx = -1
-			for i := 0; i <= len(sl); i++ {
-				if wildcardPrefix(string(nl), string(sl[i:])) {
-					idx = len(string(sl[:i]))
-					break
-				}
+			// Wildcard search, ignoring case. Lowering maps rune to rune,
+			// so the rune index found is the index in sub.
+			if i := searchWild([]rune(strings.ToLower(needle)), []rune(strings.ToLower(sub))); i >= 0 {
+				return Num(float64(off + i + 1))
 			}
+			idx = -1
 		}
 		if idx < 0 {
 			return errValue
@@ -323,17 +333,68 @@ func fnFindSearch(caseSensitive bool) Func {
 	}
 }
 
-// wildcardPrefix reports whether pat matches a prefix of s.
-func wildcardPrefix(pat, s string) bool {
-	if !strings.ContainsAny(pat, "*?~") {
-		return strings.HasPrefix(s, pat)
-	}
-	for i := 0; i <= len(s); i++ {
-		if wildcardMatch(pat, s[:i]) {
-			return true
+// wildToken is one position of a wildcard pattern: a literal rune, or "?"
+// for any one rune.
+type wildToken struct {
+	r   rune
+	any bool
+}
+
+// searchWild returns the index of the first rune of s at which pat
+// matches, or -1. In pat "?" is any one rune, "*" any run of runes and "~"
+// makes the next rune literal.
+//
+// The pattern is cut at its stars. The first piece must match at the
+// start; each later piece is taken at its leftmost place after the piece
+// before. If the later pieces cannot be placed after one start they cannot
+// be placed after a later one, so the search never looks back and long
+// texts stay cheap. The earlier version tried every prefix of every
+// suffix, which is cubic: SEARCH("?b",REPT("a",32767)) took minutes.
+func searchWild(pat, s []rune) int {
+	pieces := [][]wildToken{nil}
+	for i := 0; i < len(pat); i++ {
+		last := len(pieces) - 1
+		switch {
+		case pat[i] == '*':
+			pieces = append(pieces, nil)
+		case pat[i] == '?':
+			pieces[last] = append(pieces[last], wildToken{any: true})
+		case pat[i] == '~' && i+1 < len(pat):
+			i++
+			pieces[last] = append(pieces[last], wildToken{r: pat[i]})
+		default:
+			pieces[last] = append(pieces[last], wildToken{r: pat[i]})
 		}
 	}
-	return false
+	at := func(piece []wildToken, i int) bool {
+		for k, t := range piece {
+			if !t.any && s[i+k] != t.r {
+				return false
+			}
+		}
+		return true
+	}
+	find := func(piece []wildToken, from int) int {
+		for i := from; i+len(piece) <= len(s); i++ {
+			if at(piece, i) {
+				return i
+			}
+		}
+		return -1
+	}
+	start := find(pieces[0], 0)
+	if start < 0 {
+		return -1
+	}
+	pos := start + len(pieces[0])
+	for _, piece := range pieces[1:] {
+		i := find(piece, pos)
+		if i < 0 {
+			return -1
+		}
+		pos = i + len(piece)
+	}
+	return start
 }
 
 func fnRept(e *Evaluator, args []Node) Value {

@@ -5,6 +5,7 @@ package formula
 import (
 	"math"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gsoultan/gexcel/model"
 	"github.com/gsoultan/gexcel/ref"
@@ -41,6 +42,8 @@ type Evaluator struct {
 	depth int
 	// work counts the array cells the formula being evaluated has built; see spend.
 	work int
+	// chars counts the bytes of text the formula has put into arrays; see keep.
+	chars int
 	// Funcs can override or add functions; keys are upper-case.
 	Funcs map[string]Func
 }
@@ -66,10 +69,10 @@ func (e *Evaluator) Eval(text, sheet string, cell ref.Cell) Value {
 
 // EvalNode evaluates a parsed expression in scope.
 func (e *Evaluator) EvalNode(n Node, sheet string, cell ref.Cell) Value {
-	prevSheet, prevCell, prevWork := e.sheet, e.cell, e.work
-	e.sheet, e.cell, e.work = sheet, cell, 0 // each formula has its own budget
+	prevSheet, prevCell, prevWork, prevChars := e.sheet, e.cell, e.work, e.chars
+	e.sheet, e.cell, e.work, e.chars = sheet, cell, 0, 0 // each formula has its own budget
 	v := e.deref(e.eval(n))
-	e.sheet, e.cell, e.work = prevSheet, prevCell, prevWork
+	e.sheet, e.cell, e.work, e.chars = prevSheet, prevCell, prevWork, prevChars
 	return v
 }
 
@@ -170,6 +173,47 @@ func (e *Evaluator) spend(rows, cols int) bool {
 	}
 	e.work += rows * cols
 	return e.work <= maxArrayCells
+}
+
+// MaxTextLength is the longest text a formula may produce, in characters;
+// it is Excel's limit for a cell. A longer result is #VALUE!.
+const MaxTextLength = 32767
+
+// maxTextBytes caps the text one formula may put into the arrays it builds.
+// Each text is short, but a million of them are not:
+// ROW(A:A)&REPT("a",32767) asks for 32 GB. Past the cap the formula is #NUM!.
+const maxTextBytes = 64 << 20
+
+// fitsText reports whether s is within MaxTextLength.
+func fitsText(s string) bool {
+	return len(s) <= MaxTextLength || utf8.RuneCountInString(s) <= MaxTextLength
+}
+
+// textOf returns s as a value, or #VALUE! when it is longer than a cell
+// can hold.
+func textOf(s string) Value {
+	if !fitsText(s) {
+		return errValue
+	}
+	return Str(s)
+}
+
+// keep charges a value made for an array cell to the formula's text
+// budget and reports whether the formula may keep it. A text is charged
+// its length. An error is charged the length of the texts it was made
+// from, so that a million refused texts are paid for like a million kept.
+func (e *Evaluator) keep(v Value, from ...Value) bool {
+	switch v.Kind {
+	case Text:
+		e.chars += len(v.Str)
+	case Error:
+		for _, f := range from {
+			if f.Kind == Text {
+				e.chars += len(f.Str)
+			}
+		}
+	}
+	return e.chars <= maxTextBytes
 }
 
 const maxDepth = 256
@@ -331,6 +375,9 @@ func (e *Evaluator) mapScalar(v Value, fn func(Value) Value) Value {
 		out[i] = make([]Value, len(row))
 		for j, c := range row {
 			out[i][j] = fn(c)
+			if !e.keep(out[i][j], c) {
+				return errNum
+			}
 		}
 	}
 	return Arr(out)
@@ -373,7 +420,11 @@ func (e *Evaluator) zip(a, b Value, fn func(a, b Value) Value) Value {
 				out[i][j] = errNA
 				continue
 			}
-			out[i][j] = fn(a.At(ai, aj), b.At(bi, bj))
+			x, y := a.At(ai, aj), b.At(bi, bj)
+			out[i][j] = fn(x, y)
+			if !e.keep(out[i][j], x, y) {
+				return errNum
+			}
 		}
 	}
 	return Arr(out)
@@ -408,7 +459,11 @@ func binaryScalar(op string, a, b Value) Value {
 	}
 	switch op {
 	case "&":
-		return Str(toText(a) + toText(b))
+		l, r := toText(a), toText(b)
+		if len(l)+len(r) > MaxTextLength && utf8.RuneCountInString(l)+utf8.RuneCountInString(r) > MaxTextLength {
+			return errValue
+		}
+		return Str(l + r)
 	case "=", "<>", "<", ">", "<=", ">=":
 		c := compare(a, b)
 		var res bool
