@@ -3,6 +3,7 @@
 package formula
 
 import (
+	"math"
 	"sort"
 	"strings"
 
@@ -467,8 +468,15 @@ func fnOffset(e *Evaluator, args []Node) Value {
 	if h <= 0 || w <= 0 {
 		return errRef
 	}
-	from := base.Range.From.Offset(int(rows), int(cols))
-	to := from.Offset(int(h)-1, int(w)-1)
+	// Plain arithmetic, not Cell.Offset: that one leaves the absolute parts
+	// of an address alone, which is right when a formula is copied and
+	// wrong here. OFFSET($A$1,1,1) is B2.
+	const limit = 1 << 21 // beyond any sheet, small enough to add safely
+	if math.Abs(rows) > limit || math.Abs(cols) > limit || h > limit || w > limit {
+		return errRef
+	}
+	from := ref.Cell{Row: base.Range.From.Row + int(rows), Col: base.Range.From.Col + int(cols)}
+	to := ref.Cell{Row: from.Row + int(h) - 1, Col: from.Col + int(w) - 1}
 	r := ref.Range{From: from, To: to}
 	if !r.Valid() {
 		return errRef
@@ -529,6 +537,9 @@ func fnRowCol(isRow bool) Func {
 				return Num(float64(r.From.Row))
 			}
 			return Num(float64(r.From.Col))
+		}
+		if !e.spend(r.Rows(), 1) || !e.spend(1, r.Cols()) {
+			return errNum
 		}
 		if isRow {
 			rows := make([][]Value, r.Rows())
@@ -817,6 +828,9 @@ func fnSequence(e *Evaluator, args []Node) Value {
 	}
 	if rows < 1 || cols < 1 || rows*cols > 1_000_000 {
 		return errValue
+	}
+	if !e.spend(int(rows), int(cols)) {
+		return errNum
 	}
 	out := make([][]Value, int(rows))
 	v := start

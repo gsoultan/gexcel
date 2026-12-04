@@ -197,6 +197,18 @@ func FuzzParse(f *testing.F) {
 	for _, c := range cases {
 		f.Add(c.f)
 	}
+	for _, s := range []string{
+		"SUM(2:3)", "OFFSET($A$1,1,1)", "MMULT({1,3;7,2},{2,0;0,2})", "MINVERSE({4,-1;2,0})", "MUNIT(3)",
+		"DEC2BIN(-100)", `HEX2OCT("3B4E")`, "BITLSHIFT(4,2)", "BASE(15,2,10)", `DECIMAL("zap",36)`, "ROMAN(499)",
+		"COMBIN(8,2)", "FACTDOUBLE(7)", "SERIESSUM(2,0,2,{1,2})", "SUBTOTAL(9,B2:B4)",
+		"FREQUENCY(B2:B4,{1,5})", "PERCENTRANK.EXC(B2:B4,5)", "TRIMMEAN(B2:B5,0.2)", "MODE.MULT({1,1,2,2})",
+		"NORM.INV(0.9,40,1.5)", "BINOM.DIST(6,10,0.5,TRUE)", "POISSON.DIST(2,5,TRUE)", "FORECAST(3,B2:B4,C2:C4)",
+		`DSUM(A1:E4,"Qty",{"Name";"b"})`, `DGET(A1:E4,2,{"Price";">1"})`,
+		"DB(1000,100,6,2,7)", "DDB(2400,300,10,2)", "CUMIPMT(0.01,12,1000,1,12,1)", "MIRR({-1,2,3},0.1,0.12)",
+		"XIRR({-10,5,7},{1,200,400})", "XNPV(0.09,{-10,5,7},{1,200,400})", "DOLLARDE(1.02,16)",
+	} {
+		f.Add(s)
+	}
 	wb := testWorkbook()
 	f.Fuzz(func(t *testing.T, s string) {
 		n, err := Parse(s)

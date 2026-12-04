@@ -5,6 +5,7 @@ package formula
 import (
 	"math"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gsoultan/gexcel/model"
 	"github.com/gsoultan/gexcel/ref"
@@ -26,12 +27,23 @@ type Context interface {
 	SheetNames() []string
 }
 
+// Extenter is an optional Context method. Extent returns the last row and
+// column of a sheet that hold a cell; a reference that reaches past them
+// (a whole column, say) is read only up to there, since the rest is empty.
+type Extenter interface {
+	Extent(sheet string) (rows, cols int, ok bool)
+}
+
 // Evaluator evaluates parsed formulas against a Context.
 type Evaluator struct {
 	ctx   Context
 	sheet string
 	cell  ref.Cell
 	depth int
+	// work counts the array cells the formula being evaluated has built; see spend.
+	work int
+	// chars counts the bytes of text the formula has put into arrays; see keep.
+	chars int
 	// Funcs can override or add functions; keys are upper-case.
 	Funcs map[string]Func
 }
@@ -57,10 +69,10 @@ func (e *Evaluator) Eval(text, sheet string, cell ref.Cell) Value {
 
 // EvalNode evaluates a parsed expression in scope.
 func (e *Evaluator) EvalNode(n Node, sheet string, cell ref.Cell) Value {
-	prevSheet, prevCell := e.sheet, e.cell
-	e.sheet, e.cell = sheet, cell
+	prevSheet, prevCell, prevWork, prevChars := e.sheet, e.cell, e.work, e.chars
+	e.sheet, e.cell, e.work, e.chars = sheet, cell, 0, 0 // each formula has its own budget
 	v := e.deref(e.eval(n))
-	e.sheet, e.cell = prevSheet, prevCell
+	e.sheet, e.cell, e.work, e.chars = prevSheet, prevCell, prevWork, prevChars
 	return v
 }
 
@@ -106,7 +118,19 @@ func (e *Evaluator) toArray(v Value) Value {
 	r := v.Range
 	rows := r.Rows()
 	cols := r.Cols()
-	if rows*cols > 10_000_000 {
+	// Cells past the last used row and column are empty: leave them out, so
+	// that A:A costs what the data costs and not a million cells.
+	if x, ok := e.ctx.(Extenter); ok {
+		sheet := v.Sheet
+		if sheet == "" {
+			sheet = e.sheet
+		}
+		if maxRow, maxCol, ok := x.Extent(sheet); ok {
+			rows = min(rows, max(1, maxRow-r.From.Row+1))
+			cols = min(cols, max(1, maxCol-r.From.Col+1))
+		}
+	}
+	if !e.spend(rows, cols) {
 		return errNum
 	}
 	out := make([][]Value, rows)
@@ -131,6 +155,65 @@ func (e *Evaluator) cellValue(sheet string, row, col int) Value {
 		return errRef
 	}
 	return v
+}
+
+// maxArrayCells caps the array cells one formula may build, over all the
+// arrays it makes on the way to its result: references read as arrays,
+// element-wise operations, generated sequences. A formula that needs more
+// evaluates to #NUM!. Without the cap ROW(A:A)*COLUMN(A:XFD) asks for
+// seventeen billion cells.
+const maxArrayCells = 5_000_000
+
+// spend charges a rows x cols array to the formula's budget and reports
+// whether the formula may build it.
+func (e *Evaluator) spend(rows, cols int) bool {
+	if rows < 0 || cols < 0 || (cols > 0 && rows > maxArrayCells/cols) {
+		e.work = maxArrayCells + 1
+		return false
+	}
+	e.work += rows * cols
+	return e.work <= maxArrayCells
+}
+
+// MaxTextLength is the longest text a formula may produce, in characters;
+// it is Excel's limit for a cell. A longer result is #VALUE!.
+const MaxTextLength = 32767
+
+// maxTextBytes caps the text one formula may put into the arrays it builds.
+// Each text is short, but a million of them are not:
+// ROW(A:A)&REPT("a",32767) asks for 32 GB. Past the cap the formula is #NUM!.
+const maxTextBytes = 64 << 20
+
+// fitsText reports whether s is within MaxTextLength.
+func fitsText(s string) bool {
+	return len(s) <= MaxTextLength || utf8.RuneCountInString(s) <= MaxTextLength
+}
+
+// textOf returns s as a value, or #VALUE! when it is longer than a cell
+// can hold.
+func textOf(s string) Value {
+	if !fitsText(s) {
+		return errValue
+	}
+	return Str(s)
+}
+
+// keep charges a value made for an array cell to the formula's text
+// budget and reports whether the formula may keep it. A text is charged
+// its length. An error is charged the length of the texts it was made
+// from, so that a million refused texts are paid for like a million kept.
+func (e *Evaluator) keep(v Value, from ...Value) bool {
+	switch v.Kind {
+	case Text:
+		e.chars += len(v.Str)
+	case Error:
+		for _, f := range from {
+			if f.Kind == Text {
+				e.chars += len(f.Str)
+			}
+		}
+	}
+	return e.chars <= maxTextBytes
 }
 
 const maxDepth = 256
@@ -284,11 +367,17 @@ func (e *Evaluator) mapScalar(v Value, fn func(Value) Value) Value {
 	if v.Kind != Array {
 		return fn(v)
 	}
+	if r, c := v.Dims(); !e.spend(r, c) {
+		return errNum
+	}
 	out := make([][]Value, len(v.Rows))
 	for i, row := range v.Rows {
 		out[i] = make([]Value, len(row))
 		for j, c := range row {
 			out[i][j] = fn(c)
+			if !e.keep(out[i][j], c) {
+				return errNum
+			}
 		}
 	}
 	return Arr(out)
@@ -305,6 +394,9 @@ func (e *Evaluator) zip(a, b Value, fn func(a, b Value) Value) Value {
 	rows, cols := max(ar, br), max(ac, bc)
 	if (ar != 1 && br != 1 && ar != br) || (ac != 1 && bc != 1 && ac != bc) {
 		// Mismatched: Excel fills with #N/A outside the overlap.
+	}
+	if !e.spend(rows, cols) {
+		return errNum
 	}
 	out := make([][]Value, rows)
 	for i := 0; i < rows; i++ {
@@ -328,7 +420,11 @@ func (e *Evaluator) zip(a, b Value, fn func(a, b Value) Value) Value {
 				out[i][j] = errNA
 				continue
 			}
-			out[i][j] = fn(a.At(ai, aj), b.At(bi, bj))
+			x, y := a.At(ai, aj), b.At(bi, bj)
+			out[i][j] = fn(x, y)
+			if !e.keep(out[i][j], x, y) {
+				return errNum
+			}
 		}
 	}
 	return Arr(out)
@@ -363,7 +459,11 @@ func binaryScalar(op string, a, b Value) Value {
 	}
 	switch op {
 	case "&":
-		return Str(toText(a) + toText(b))
+		l, r := toText(a), toText(b)
+		if len(l)+len(r) > MaxTextLength && utf8.RuneCountInString(l)+utf8.RuneCountInString(r) > MaxTextLength {
+			return errValue
+		}
+		return Str(l + r)
 	case "=", "<>", "<", ">", "<=", ">=":
 		c := compare(a, b)
 		var res bool
@@ -550,6 +650,11 @@ func (e *Evaluator) rangeOf(args []Node, i int) (Value, Value) {
 	}
 	if raw.Kind != Array {
 		return Arr([][]Value{{raw}}), Value{}
+	}
+	// A computed array handed from function to function is charged at each
+	// step, so a long chain of array functions stays within the budget.
+	if r, c := raw.Dims(); !e.spend(r, c) {
+		return errNum, errNum
 	}
 	return raw, Value{}
 }
