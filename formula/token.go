@@ -141,6 +141,11 @@ func Tokenize(src string) []Token {
 			toks = append(toks, Token{TokOp, string(c)})
 			i++
 		case c >= '0' && c <= '9' || c == '.' && i+1 < n && src[i+1] >= '0' && src[i+1] <= '9':
+			if j := scanWholeRows(src, i); j > i {
+				toks = append(toks, Token{TokRef, src[i:j]})
+				i = j
+				continue
+			}
 			j := i
 			for j < n && (src[j] >= '0' && src[j] <= '9' || src[j] == '.') {
 				j++
@@ -197,6 +202,36 @@ func isLetterByte(s string, i int) bool {
 		}
 	}
 	return false
+}
+
+// scanWholeRows returns the end of a whole-row reference such as 1:1 or
+// 2:$5 that starts with a digit at i, or i when there is none. (One that
+// starts with a dollar sign or a sheet name is found by scanRefOrName.)
+// Digits, a colon and digits can be nothing else in a formula: the range
+// operator does not take numbers.
+func scanWholeRows(s string, i int) int {
+	digits := func(j int) int {
+		for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+			j++
+		}
+		return j
+	}
+	j := digits(i)
+	if j == i || j >= len(s) || s[j] != ':' {
+		return i
+	}
+	k := j + 1
+	if k < len(s) && s[k] == '$' {
+		k++
+	}
+	end := digits(k)
+	if end == k || (end < len(s) && (isAlnum(s[end]) || s[end] == '$' || s[end] == '!' || s[end] >= 0x80)) {
+		return i
+	}
+	if !IsRef(s[i:end]) {
+		return i
+	}
+	return end
 }
 
 // scanRefOrName scans an identifier, cell reference, range or structured

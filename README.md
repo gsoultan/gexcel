@@ -71,7 +71,7 @@ img, ok := sh.Cell("A2").Image()
 | `style`   | Fonts, fills, borders, alignment, colors (RGB, theme + tint, indexed), number-format ids and the document theme. |
 | `format`  | Excel number-format engine (`format.Number`, dates, elapsed time, fractions, sections, conditions) and date serial conversion. |
 | `ref`     | A1 / R1C1 cell and range references, areas, sheet-name quoting. |
-| `formula` | Tokenizer, parser, evaluator (about 200 functions incl. dynamic arrays, XLOOKUP, LET, structured references, 3-D references), workbook calculator with spilling, `_xlfn.` prefix handling, reference shifting. |
+| `formula` | Tokenizer, parser, evaluator (335 functions incl. statistics, financial, engineering, database, dynamic arrays, XLOOKUP, LET, structured references, 3-D references), workbook calculator with spilling, `_xlfn.` prefix handling, reference shifting. |
 | `chart`   | Chart model: column/bar/line/pie/doughnut/area/scatter/bubble/radar/stock/surface (+3-D variants), axes, data labels, trendlines, error bars, overlays and secondary axes. |
 | `reader`  | OOXML parser: token-streamed rows, styles, theme, shared strings, drawings, pictures in cells, charts, comments and threaded comments, tables, sparklines, data bars, VBA/pivot/customXml preservation, zip-bomb limits, row streaming. |
 | `writer`  | OOXML writer with a streaming mode; sheet protection hashing; `Validate` for pre-save checks. |

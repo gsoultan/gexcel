@@ -27,7 +27,7 @@ Open items found while building and validating; pick these up in follow-up PRs.
   `cm="1"` cells when the `<f>` element followed (files from Excel/XlsxWriter), fixed too.
 - Pictures in cells are verified against XlsxWriter output and by round trip, not in real Excel.
   The formula engine sees a picture cell as empty, where Excel sees a rich value.
-- The function count is 205 (`len(formula.Functions())`), not the ~230 quoted earlier.
+- The function count is 335 (`len(formula.Functions())`); it was 205 before December 2026.
 - FuzzFormat (CI smoke) found two faults in `format`: `0.00/0` panicked (a slash after a decimal
   point or exponent was parsed as a fraction and took numerator digits that were not integer
   placeholders; such a slash is now a literal), and a long denominator such as `0/0000000000`
@@ -64,3 +64,15 @@ Open items found while building and validating; pick these up in follow-up PRs.
     tested against the brute-force definition.
   A sweep calling every builtin with extreme arguments (5E17, 1E300, 32767-char text, A:A, ROW(A:A)) found
   nothing else over 2 s.
+- December 2026 batch (`formula/funcs_math2.go`, `funcs_stat2.go`, `funcs_fin2.go`, tests in
+  `funcs2_test.go` against the values in Microsoft's function reference): 130 functions added. Bugs found
+  and fixed on the way:
+  - `OFFSET` used `ref.Cell.Offset`, which leaves absolute parts alone (right for copying a formula,
+    wrong here): `OFFSET($A$1,1,1)` returned A1, and OFFSET of `B:B` or `2:2` collapsed to one cell.
+  - `pairs` (CORREL, SLOPE, INTERCEPT and the new two-range functions) indexed the second range with
+    `i*ac+j/bc`, so every row after the first of a multi-column range was skipped.
+  - A bare whole-row reference (`1:1`) was tokenized as number, colon, number and gave #REF!;
+    `scanWholeRows` in token.go now makes it a reference.
+  Bounds for new code: `maxMatrix` 256 (MDETERM/MINVERSE), `maxMatrixWork` (MMULT), `maxPeriods`
+  100,000 (DB/DDB/CUMIPMT/CUMPRINC), `maxTrials` 1,000,000 (cumulative POISSON/BINOM), COMBIN and
+  PERMUT through `math.Lgamma` beyond 100,000 terms.

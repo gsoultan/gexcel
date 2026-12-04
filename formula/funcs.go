@@ -933,7 +933,7 @@ func pairs(e *Evaluator, args []Node) (xs, ys []float64, err Value) {
 	}
 	for i := 0; i < ar; i++ {
 		for j := 0; j < ac; j++ {
-			x, y := a.At(i, j), b.At(i*ac+j/bc, (i*ac+j)%bc)
+			x, y := a.At(i, j), b.At((i*ac+j)/bc, (i*ac+j)%bc)
 			if x.Kind == Number && y.Kind == Number {
 				xs = append(xs, x.Num)
 				ys = append(ys, y.Num)
